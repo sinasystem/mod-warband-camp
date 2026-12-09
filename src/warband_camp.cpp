@@ -1261,44 +1261,11 @@ namespace WarbandCamp
         if (isGM)
             return true;
 
-        for (PropDef const& p : g_props)
-        {
-            if (p.entry == entry && !p.isCreature)
-                return true;
-        }
+        if (IsEntryInCatalogue(entry))
+            return true;
 
-        GameObjectTemplate const* info = sObjectMgr->GetGameObjectTemplate(entry);
-        if (!info)
-        {
-            outError = "Unknown GameObject entry.";
-            return false;
-        }
-
-        if (!info->displayId || !sGameObjectDisplayInfoStore.LookupEntry(info->displayId))
-        {
-            outError = "GameObject has no valid 3D display model.";
-            return false;
-        }
-
-        switch (info->type)
-        {
-            case GAMEOBJECT_TYPE_GENERIC:
-            case GAMEOBJECT_TYPE_CHAIR:
-            case GAMEOBJECT_TYPE_TEXT:
-            case GAMEOBJECT_TYPE_SPELL_FOCUS:
-            case GAMEOBJECT_TYPE_MAP_OBJECT:
-                return true;
-            case GAMEOBJECT_TYPE_MAILBOX:
-                if (!g_enableMailbox.load())
-                {
-                    outError = "Mailboxes are disabled on this realm.";
-                    return false;
-                }
-                return true;
-            default:
-                outError = "That object type cannot be placed in a player camp.";
-                return false;
-        }
+        outError = "That object is not available in the camp catalogue.";
+        return false;
     }
 
     bool IsEntryInCatalogue(uint32 entry)
