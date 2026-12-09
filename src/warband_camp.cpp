@@ -2003,20 +2003,29 @@ public:
             return false;
         }
 
+        uint32 currentCoins = 0;
+        if (QueryResult result = LoginDatabase.Query(
+                "SELECT premium_coins FROM account_premium WHERE account_id = {}", accountId))
+        {
+            currentCoins = result->Fetch()[0].Get<uint32>();
+        }
+
+        if (currentCoins < amount)
+        {
+            handler->PSendSysMessage("PREMIUM|{}|{}|0|{}|ERROR_INSUFFICIENT_FUNDS",
+                accountId, account, currentCoins);
+            return false;
+        }
+
         LoginDatabase.DirectExecute(
-            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
-            "VALUES ({}, 0, 0) "
-            "ON DUPLICATE KEY UPDATE premium_coins = GREATEST(0, CAST(premium_coins AS SIGNED) - {})",
-            accountId, amount);
+            "UPDATE account_premium SET premium_coins = premium_coins - {} WHERE account_id = {}",
+            amount, accountId);
 
         WarbandCamp::ClearPremiumCache(accountId);
 
-        uint32 coins = 0;
-        if (QueryResult result = LoginDatabase.Query(
-                "SELECT premium_coins FROM account_premium WHERE account_id = {}", accountId))
-            coins = result->Fetch()[0].Get<uint32>();
-
-        handler->PSendSysMessage("PREMIUM|{}|{}|0|{}|OK_COINS_DEDUCT", accountId, account, coins);
+        uint32 newCoins = currentCoins - amount;
+        handler->PSendSysMessage("PREMIUM|{}|{}|0|{}|OK_COINS_DEDUCT",
+            accountId, account, newCoins);
         return true;
     }
 
