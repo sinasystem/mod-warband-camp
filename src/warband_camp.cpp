@@ -1822,6 +1822,8 @@ public:
             { "unset",      HandlePremiumUnsetCommand,      SEC_CONSOLE, Console::Yes },
             { "check",      HandlePremiumCheckCommand,      SEC_CONSOLE, Console::Yes },
             { "clearcache", HandlePremiumClearCacheCommand, SEC_CONSOLE, Console::Yes },
+            { "coinsadd",     HandlePremiumCoinsAddCommand,     SEC_CONSOLE, Console::Yes },
+            { "coinsdeduct",  HandlePremiumCoinsDeductCommand,  SEC_CONSOLE, Console::Yes },
         };
         static ChatCommandTable baseTable =
         {
@@ -1894,48 +1896,6 @@ public:
         handler->PSendSysMessage("Account not found: {}", input);
         return 0;
     }
-
-    static bool HandlePremiumSetCommand(ChatHandler* handler, std::string const& account)
-    {
-        uint32 accountId = ResolveAccountId(account, handler);
-        if (!accountId)
-            return false;
-
-        LoginDatabase.DirectExecute(
-            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
-            "VALUES ({}, 1, 0) ON DUPLICATE KEY UPDATE is_premium = 1", accountId);
-
-        WarbandCamp::ClearPremiumCache(accountId);
-        handler->PSendSysMessage("Premium granted to account {} ({}).", account, accountId);
-        return true;
-    }
-
-    static bool HandlePremiumUnsetCommand(ChatHandler* handler, std::string const& account)
-    {
-        uint32 accountId = ResolveAccountId(account, handler);
-        if (!accountId)
-            return false;
-
-        LoginDatabase.DirectExecute(
-            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
-            "VALUES ({}, 0, 0) ON DUPLICATE KEY UPDATE is_premium = 0", accountId);
-
-        WarbandCamp::ClearPremiumCache(accountId);
-        handler->PSendSysMessage("Premium removed from account {} ({}).", account, accountId);
-        return true;
-    }
-
-    static bool HandlePremiumCheckCommand(ChatHandler* handler, std::string const& account)
-    {
-        uint32 accountId = ResolveAccountId(account, handler);
-        if (!accountId)
-            return false;
-
-        bool premium = WarbandCamp::IsAccountPremium(accountId);
-        handler->PSendSysMessage("Account {} ({}) premium: {}", account, accountId, premium ? "YES" : "NO");
-        return true;
-    }
-
     static bool HandlePremiumClearCacheCommand(ChatHandler* handler, std::string const& account)
     {
         uint32 accountId = ResolveAccountId(account, handler);
@@ -1944,6 +1904,119 @@ public:
 
         WarbandCamp::ClearPremiumCache(accountId);
         handler->PSendSysMessage("Premium cache cleared for account {} ({}).", account, accountId);
+        return true;
+    }
+
+    static bool HandlePremiumSetCommand(ChatHandler* handler, std::string const& account)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId)
+        {
+            handler->PSendSysMessage("PREMIUM|0|{}|0|0|ERROR_NOT_FOUND", account);
+            return false;
+        }
+
+        LoginDatabase.DirectExecute(
+            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
+            "VALUES ({}, 1, 0) ON DUPLICATE KEY UPDATE is_premium = 1", accountId);
+
+        WarbandCamp::ClearPremiumCache(accountId);
+        handler->PSendSysMessage("PREMIUM|{}|{}|1|0|OK_SET", accountId, account);
+        return true;
+    }
+
+    static bool HandlePremiumUnsetCommand(ChatHandler* handler, std::string const& account)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId)
+        {
+            handler->PSendSysMessage("PREMIUM|0|{}|0|0|ERROR_NOT_FOUND", account);
+            return false;
+        }
+
+        LoginDatabase.DirectExecute(
+            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
+            "VALUES ({}, 0, 0) ON DUPLICATE KEY UPDATE is_premium = 0", accountId);
+
+        WarbandCamp::ClearPremiumCache(accountId);
+        handler->PSendSysMessage("PREMIUM|{}|{}|0|0|OK_UNSET", accountId, account);
+        return true;
+    }
+
+    static bool HandlePremiumCheckCommand(ChatHandler* handler, std::string const& account)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId)
+        {
+            handler->PSendSysMessage("PREMIUM|0|{}|0|0|ERROR_NOT_FOUND", account);
+            return false;
+        }
+
+        bool premium = false;
+        uint32 coins = 0;
+        if (QueryResult result = LoginDatabase.Query(
+                "SELECT is_premium, premium_coins FROM account_premium WHERE account_id = {}", accountId))
+        {
+            Field* fields = result->Fetch();
+            premium = fields[0].Get<uint8>() != 0;
+            coins = fields[1].Get<uint32>();
+        }
+
+        handler->PSendSysMessage("PREMIUM|{}|{}|{}|{}|OK_CHECK",
+            accountId, account, premium ? 1 : 0, coins);
+        return true;
+    }
+
+    static bool HandlePremiumCoinsAddCommand(ChatHandler* handler, std::string const& account, uint32 amount)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId || amount == 0)
+        {
+            handler->PSendSysMessage("PREMIUM|0|{}|0|0|ERROR", account);
+            return false;
+        }
+
+        LoginDatabase.DirectExecute(
+            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
+            "VALUES ({}, 0, {}) "
+            "ON DUPLICATE KEY UPDATE premium_coins = premium_coins + {}",
+            accountId, amount, amount);
+
+        WarbandCamp::ClearPremiumCache(accountId);
+
+        // Read back the new balance
+        uint32 coins = amount;
+        if (QueryResult result = LoginDatabase.Query(
+                "SELECT premium_coins FROM account_premium WHERE account_id = {}", accountId))
+            coins = result->Fetch()[0].Get<uint32>();
+
+        handler->PSendSysMessage("PREMIUM|{}|{}|0|{}|OK_COINS_ADD", accountId, account, coins);
+        return true;
+    }
+
+    static bool HandlePremiumCoinsDeductCommand(ChatHandler* handler, std::string const& account, uint32 amount)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId || amount == 0)
+        {
+            handler->PSendSysMessage("PREMIUM|0|{}|0|0|ERROR", account);
+            return false;
+        }
+
+        LoginDatabase.DirectExecute(
+            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
+            "VALUES ({}, 0, 0) "
+            "ON DUPLICATE KEY UPDATE premium_coins = GREATEST(0, CAST(premium_coins AS SIGNED) - {})",
+            accountId, amount);
+
+        WarbandCamp::ClearPremiumCache(accountId);
+
+        uint32 coins = 0;
+        if (QueryResult result = LoginDatabase.Query(
+                "SELECT premium_coins FROM account_premium WHERE account_id = {}", accountId))
+            coins = result->Fetch()[0].Get<uint32>();
+
+        handler->PSendSysMessage("PREMIUM|{}|{}|0|{}|OK_COINS_DEDUCT", accountId, account, coins);
         return true;
     }
 
