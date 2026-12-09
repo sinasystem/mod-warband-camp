@@ -346,6 +346,10 @@ void GOMove::SendSearchResults(Player* player, const std::string& search)
             std::string name  = fields[1].Get<std::string>();
             uint32 displayId  = fields[2].Get<uint32>();
 
+            // Non-GMs only see props that exist in the Warband Camp catalogue
+            if (!isGM && !WarbandCamp::IsEntryInCatalogue(entry))
+                continue;
+
             // Resolve model path from DBC
             std::string modelPath;
             if (displayId)

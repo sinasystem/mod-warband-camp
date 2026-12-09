@@ -63,6 +63,7 @@ namespace WarbandCamp
 
     // Entry validation
     bool IsEntryAllowedForCamp(uint32 entry, bool isGM, std::string& outError);
+    bool IsEntryInCatalogue(uint32 entry);
 
     // Camp object lookups
     bool GetCampObject(uint32 accountId, uint64 propId, CampObjectRecord& outRecord);
@@ -84,6 +85,10 @@ namespace WarbandCamp
 
     // Lifecycle
     void DespawnCampProp(Map* map, uint64 propId);
+
+    // premium stuff
+    void ClearPremiumCache(uint32 accountId);
+    bool IsAccountPremium(uint32 accountId);
 }
 
 #endif // WARBAND_CAMP_H

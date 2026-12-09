@@ -18,13 +18,15 @@ local function gomoveBuilder(parent)
     local browseBtn = WBC.MakeFlatButton(topBar, 150, 24, "Browse 3D Objects", { justify = "CENTER" })
     browseBtn:SetPoint("LEFT", topBar, "LEFT", 0, 0)
     browseBtn:SetScript("OnClick", function()
-        if GOMove_ToggleBrowser then
-            GOMove_ToggleBrowser()
-        else
-            local bf = _G["GOMove_BrowseFrame"]
-            if bf then if bf:IsVisible() then bf:Hide() else bf:Show() end end
+    if GOMove_ToggleBrowser then
+        GOMove_ToggleBrowser()
+    else
+        local bf = _G["GOMove_BrowseFrame"]
+        if bf then
+            if bf:IsVisible() then bf:Hide() else bf:Show() end
         end
-    end)
+    end
+end)
     browseBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
         GameTooltip:SetText("3D Camp Object Browser", 1, 0.82, 0.30)
@@ -310,7 +312,7 @@ local function gomoveBuilder(parent)
         local ent = tonumber(spawnBox:GetText())
         if ent and ent > 0 then
             GOMove:Move("SPAWNSPELL", ent)
-            CastSpellByID(27651)
+            GOMove:CastPlacementSpellWhenKnown()
         else
             WBC.Warn("enter a valid GameObject Entry ID to place with spell")
         end
@@ -536,12 +538,19 @@ local function gomoveBuilder(parent)
         refreshFavorites()
     end
 
+-- Safe even if Core/GOMove.lua did not load
+    GOMove = GOMove or { Frames = {}, Inputs = {} }
+    _G.GOMove = GOMove
+    GOMove.Frames = GOMove.Frames or {}
+
     table.insert(GOMove.Frames, { Update = refreshAll })
     if WBC.Warband and WBC.Warband.OnChange then
         WBC.Warband.OnChange(refreshAll)
     end
     parent:HookScript("OnShow", refreshAll)
-    GOMove:RegisterPlacementFrame(parent)
+    if GOMove.RegisterPlacementFrame then
+        GOMove:RegisterPlacementFrame(parent)
+    end
     refreshAll()
 end
 

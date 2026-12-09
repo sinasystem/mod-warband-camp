@@ -238,8 +238,53 @@ local _origGetSpellInfo = GetSpellInfo
 local RAW_DBC_PLACEMENT_SPELL_NAME = _origGetSpellInfo and _origGetSpellInfo(PLACEMENT_SPELL) or "Picnic Blanket Ritual Effect"
 
 local function PlacementSpellKnown()
-    -- Looking a spell up by raw DBC name only succeeds when it is currently in the spellbook
-    return RAW_DBC_PLACEMENT_SPELL_NAME ~= nil and _origGetSpellInfo(RAW_DBC_PLACEMENT_SPELL_NAME) ~= nil
+    if not GetNumSpellTabs or not GetSpellTabInfo or not GetSpellBookItemInfo then
+        return false
+    end
+
+    for tab = 1, GetNumSpellTabs() do
+        local _, _, offset, numSpells = GetSpellTabInfo(tab)
+
+        for slot = offset + 1, offset + numSpells do
+            local spellType, spellID = GetSpellBookItemInfo(slot, BOOKTYPE_SPELL)
+
+            if spellType == "SPELL" and spellID == PLACEMENT_SPELL then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+local pendingPlacementCast = CreateFrame("Frame")
+local placementCastElapsed = 0
+
+pendingPlacementCast:Hide()
+
+pendingPlacementCast:SetScript("OnUpdate", function(self, elapsed)
+    placementCastElapsed = placementCastElapsed + elapsed
+
+    if PlacementSpellKnown() then
+        self:Hide()
+        CastSpellByID(PLACEMENT_SPELL)
+    elseif placementCastElapsed >= 5 then
+        self:Hide()
+        UIErrorsFrame:AddMessage(
+            "Placement spell was not learned. Check server spell configuration.",
+            1, 0, 0, 53, 2
+        )
+    end
+end)
+
+function GOMove:CastPlacementSpellWhenKnown()
+    if PlacementSpellKnown() then
+        CastSpellByID(PLACEMENT_SPELL)
+        return
+    end
+
+    placementCastElapsed = 0
+    pendingPlacementCast:Show()
 end
 
 local placementSync = CreateFrame("Frame")
@@ -590,8 +635,13 @@ end
 local SPELLENTRY = GOMove:CreateInput(MainFrame, "SPELLENTRY", 65, 25, -30, -415, 10)
 local SPELLSPAWN = GOMove:CreateButton(MainFrame, "Place", 50, 25, 40, -415)
 function SPELLSPAWN:OnClick()
-    GOMove:Move("SPAWNSPELL", SPELLENTRY:GetNumber())
-    CastSpellByID(27651)
+    local entry = SPELLENTRY:GetNumber()
+    if not entry or entry == 0 then
+        UIErrorsFrame:AddMessage("Enter a GameObject entry first.", 1, 0, 0, 53, 2)
+        return
+    end
+    GOMove:Move("SPAWNSPELL", entry)
+    UIErrorsFrame:AddMessage("Queued. Cast Place Camp Object and click the ground.", 1, 0.82, 0, 53, 2)
 end
 
 local BROWSE = GOMove:CreateButton(MainFrame, "Browse / Search", 155, 22, 0, -445)
@@ -653,51 +703,66 @@ end
 local EventFrame = CreateFrame("Frame")
 EventFrame:RegisterEvent("ADDON_LOADED")
 EventFrame:RegisterEvent("CHAT_MSG_ADDON")
+EventFrame:RegisterEvent("CHAT_MSG_SYSTEM")
 
-EventFrame:SetScript("OnEvent", function(self, event, MSG, MSG2, Type, Sender)
-    if event == "CHAT_MSG_ADDON" and Sender == UnitName("player") then
-        if MSG ~= "GOMOVE" then return end
-        local ID, ENTRYORGUID, ARG2, ARG3 = MSG2:match("^([^|]+)|([%a%d]+)|(.*)|([%a%d]+)$")
-        if ID then
-            if ID == "REMOVE" then
-                local guid = ENTRYORGUID
-                GOMove.Selected:Del(guid)
-                for _, tbl in ipairs(GOMove.SelL) do
-                    if tbl[2] == guid then
-                        GOMove.SelL:Del(guid)
-                        break
-                    end
-                end
-                GOMove:Update()
-            elseif ID == "ADD" then
-                local guid = ENTRYORGUID
-                GOMove.Selected:Add(ARG2, guid)
-                local exists = false
-                for _, tbl in ipairs(GOMove.SelL) do
-                    if tbl[2] == guid then
-                        exists = true
-                        break
-                    end
-                end
-                if not exists then
-                    GOMove.SelL:Add(ARG2, guid, ARG3)
-                end
-                GOMove:Update()
-            elseif ID == "SWAP" then
-                local oldGUID, newGUID = ENTRYORGUID, ARG3
-                local oldName = GOMove.Selected[oldGUID] or ARG2 or ""
-                GOMove.Selected:Add(oldName, newGUID)
-                GOMove.Selected:Del(oldGUID)
-                for _, tbl in ipairs(GOMove.SelL) do
-                    if tbl[2] == oldGUID then
-                        tbl[2] = newGUID
-                        break
-                    end
-                end
-                GOMove:Update()
+local function HandleGOMovePayload(msg)
+    if type(msg) ~= "string" or msg == "" then return end
+    if msg:sub(1, 7) == "GOMOVE\t" then
+        msg = msg:sub(8)
+    end
+
+    local ID, ENTRYORGUID, ARG2, ARG3 = msg:match("^([^|]+)|([%a%d]+)|(.*)|([%a%d]+)$")
+    if not ID then return end
+
+    if ID == "REMOVE" then
+        local guid = ENTRYORGUID
+        GOMove.Selected:Del(guid)
+        for _, tbl in ipairs(GOMove.SelL) do
+            if tbl[2] == guid then
+                GOMove.SelL:Del(guid)
+                break
             end
         end
-    elseif (MSG == addonName or MSG == "GOMove") and event == "ADDON_LOADED" then
+        GOMove:Update()
+    elseif ID == "ADD" then
+        local guid = ENTRYORGUID
+        GOMove.Selected:Add(ARG2, guid)
+        local exists = false
+        for _, tbl in ipairs(GOMove.SelL) do
+            if tbl[2] == guid then
+                exists = true
+                break
+            end
+        end
+        if not exists then
+            GOMove.SelL:Add(ARG2, guid, ARG3)
+        end
+        GOMove:Update()
+    elseif ID == "SWAP" then
+        local oldGUID, newGUID = ENTRYORGUID, ARG3
+        local oldName = GOMove.Selected[oldGUID] or ARG2 or ""
+        GOMove.Selected:Add(oldName, newGUID)
+        GOMove.Selected:Del(oldGUID)
+        for _, tbl in ipairs(GOMove.SelL) do
+            if tbl[2] == oldGUID then
+                tbl[2] = newGUID
+                break
+            end
+        end
+        GOMove:Update()
+    end
+end
+
+EventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
+    if event == "CHAT_MSG_ADDON" then
+        if arg1 == "GOMOVE" and arg4 == UnitName("player") then
+            HandleGOMovePayload(arg2)
+        end
+    elseif event == "CHAT_MSG_SYSTEM" then
+        if type(arg1) == "string" and arg1:find("^GOMOVE\t") then
+            HandleGOMovePayload(arg1)
+        end
+    elseif event == "ADDON_LOADED" and (arg1 == addonName or arg1 == "GOMove") then
         if not GOMoveSV or type(GOMoveSV) ~= "table" then
             GOMoveSV = {}
         end
@@ -708,103 +773,99 @@ EventFrame:SetScript("OnEvent", function(self, event, MSG, MSG2, Type, Sender)
             end
         end
         for _, frame in ipairs(GOMove.Frames) do
-            frame:Hide()
+            if frame.Hide then frame:Hide() end
         end
         GOMove:Update()
     end
 end)
 
--- ─── Camp Placement Spell Overrides (Spell ID: 27651) ───────────────────────
--- Dynamically presents Spell 27651 ("Romantic Picnic" in 3.3.5a DBC) as
--- "Place Camp Object" across the game client (Spellbook, Action Bars, Tooltips).
-local PLACE_SPELL_ID   = 27651
-local PLACE_SPELL_NAME = "Place Camp Object"
-local PLACE_SPELL_DESC = "Target a location on the ground to place your selected Warband Camp object."
-local PLACE_SPELL_ICON = "Interface\\Icons\\INV_Hammer_20"
+-- -- ─── Camp Placement Spell Overrides (Spell ID: 27651) ───────────────────────
+-- local PLACE_SPELL_ID   = 27651
+-- local PLACE_SPELL_NAME = "Place Camp Object"
+-- local PLACE_SPELL_DESC = "Target a location on the ground to place your selected Warband Camp object."
+-- local PLACE_SPELL_ICON = "Interface\\Icons\\INV_Hammer_20"
 
-if GetSpellInfo then
-    function GetSpellInfo(spell, a1, a2, a3, a4, a5)
-        if spell == PLACE_SPELL_ID then
-            local _, rank, origIcon, cost, isFunnel, powerType, castTime, minRange, maxRange = _origGetSpellInfo(PLACE_SPELL_ID, ...)
-            return PLACE_SPELL_NAME, rank or "", PLACE_SPELL_ICON, cost or 0, isFunnel, powerType, castTime or 0, minRange or 0, maxRange or 0
-        end
-        if spell == PLACE_SPELL_NAME then
-            if PlacementSpellKnown() then
-                local _, rank, origIcon, cost, isFunnel, powerType, castTime, minRange, maxRange = _origGetSpellInfo(PLACE_SPELL_ID, ...)
-                return PLACE_SPELL_NAME, rank or "", PLACE_SPELL_ICON, cost or 0, isFunnel, powerType, castTime or 0, minRange or 0, maxRange or 0
-            end
-            return nil
-        end
-        return _origGetSpellInfo(spell, a1, a2, a3, a4, a5)
-    end
-end
+-- if GetSpellInfo and _origGetSpellInfo then
+--     function GetSpellInfo(spell, rank)
+--         if spell == PLACE_SPELL_ID or spell == PLACE_SPELL_NAME then
+--             if spell == PLACE_SPELL_NAME and not PlacementSpellKnown() then
+--                 return nil
+--             end
+--             local _, r, icon, cost, isFunnel, powerType, castTime, minRange, maxRange =
+--                 _origGetSpellInfo(PLACE_SPELL_ID)
+--             return PLACE_SPELL_NAME, r or "", PLACE_SPELL_ICON, cost or 0, isFunnel, powerType,
+--                 castTime or 0, minRange or 0, maxRange or 0
+--         end
+--         return _origGetSpellInfo(spell, rank)
+--     end
+-- end
 
-if GetSpellLink then
-    local _origGetSpellLink = GetSpellLink
-    function GetSpellLink(spell, a1, a2, a3, a4, a5)
-        if spell == PLACE_SPELL_ID or spell == PLACE_SPELL_NAME then
-            return "|cff71d5ff|Hspell:27651|h[" .. PLACE_SPELL_NAME .. "]|h|r"
-        end
-        return _origGetSpellLink(spell, a1, a2, a3, a4, a5)
-    end
-end
+-- if GetSpellLink then
+--     local _origGetSpellLink = GetSpellLink
+--     function GetSpellLink(spell, rank)
+--         if spell == PLACE_SPELL_ID or spell == PLACE_SPELL_NAME then
+--             return "|cff71d5ff|Hspell:27651|h[" .. PLACE_SPELL_NAME .. "]|h|r"
+--         end
+--         return _origGetSpellLink(spell, rank)
+--     end
+-- end
 
-if GetSpellBookItemInfo then
-    if GetSpellName then
-        local _origGetSpellName = GetSpellName
-        function GetSpellName(index, bookType)
-            local spellType, id = GetSpellBookItemInfo(index, bookType or "player")
-            if id == PLACE_SPELL_ID then
-                local _, rank = _origGetSpellName(index, bookType)
-                return PLACE_SPELL_NAME, rank
-            end
-            local name, rank = _origGetSpellName(index, bookType)
-            if name and (name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" or name == PLACE_SPELL_NAME) then
-                return PLACE_SPELL_NAME, rank
-            end
-            return name, rank
-        end
-    end
+-- if GetSpellName then
+--     local _origGetSpellName = GetSpellName
+--     function GetSpellName(index, bookType)
+--         local spellType, id = GetSpellBookItemInfo(index, bookType or "player")
+--         if id == PLACE_SPELL_ID then
+--             local _, rank = _origGetSpellName(index, bookType)
+--             return PLACE_SPELL_NAME, rank
+--         end
+--         local name, rank = _origGetSpellName(index, bookType)
+--         if name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" or name == PLACE_SPELL_NAME then
+--             return PLACE_SPELL_NAME, rank
+--         end
+--         return name, rank
+--     end
+-- end
 
-    if GetSpellBookItemName then
-        local _origGetSpellBookItemName = GetSpellBookItemName
-        function GetSpellBookItemName(index, bookType)
-            local spellType, id = GetSpellBookItemInfo(index, bookType or "player")
-            if id == PLACE_SPELL_ID then
-                local _, rank = _origGetSpellBookItemName(index, bookType)
-                return PLACE_SPELL_NAME, rank
-            end
-            local name, rank = _origGetSpellBookItemName(index, bookType)
-            if name and (name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" or name == PLACE_SPELL_NAME) then
-                return PLACE_SPELL_NAME, rank
-            end
-            return name, rank
-        end
-    end
+-- if GetSpellBookItemName then
+--     local _origGetSpellBookItemName = GetSpellBookItemName
+--     function GetSpellBookItemName(index, bookType)
+--         local spellType, id = GetSpellBookItemInfo(index, bookType or "player")
+--         if id == PLACE_SPELL_ID then
+--             local _, rank = _origGetSpellBookItemName(index, bookType)
+--             return PLACE_SPELL_NAME, rank
+--         end
+--         local name, rank = _origGetSpellBookItemName(index, bookType)
+--         if name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" or name == PLACE_SPELL_NAME then
+--             return PLACE_SPELL_NAME, rank
+--         end
+--         return name, rank
+--     end
+-- end
 
-    if GetSpellTexture then
-        local _origGetSpellTexture = GetSpellTexture
-        function GetSpellTexture(index, bookType)
-            local spellType, id = GetSpellBookItemInfo(index, bookType or "player")
-            if id == PLACE_SPELL_ID then
-                return PLACE_SPELL_ICON
-            end
-            if GetSpellName then
-                local name = GetSpellName(index, bookType)
-                if name == PLACE_SPELL_NAME or name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" then
-                    return PLACE_SPELL_ICON
-                end
-            end
-            return _origGetSpellTexture(index, bookType)
-        end
-    end
-end
+-- if GetSpellTexture then
+--     local _origGetSpellTexture = GetSpellTexture
+--     function GetSpellTexture(index, bookType)
+--         local spellType, id = GetSpellBookItemInfo(index, bookType or "player")
+--         if id == PLACE_SPELL_ID then
+--             return PLACE_SPELL_ICON
+--         end
+--         if GetSpellName then
+--             local name = GetSpellName(index, bookType)
+--             if name == PLACE_SPELL_NAME or name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" then
+--                 return PLACE_SPELL_ICON
+--             end
+--         end
+--         return _origGetSpellTexture(index, bookType)
+--     end
+-- end
 
 local function HookSpellTooltip(tt)
     if not tt then return end
     tt:HookScript("OnTooltipSetSpell", function(self)
         local name, id = self:GetSpell()
-        if id == PLACE_SPELL_ID or name == PLACE_SPELL_NAME or (RAW_DBC_PLACEMENT_SPELL_NAME and name == RAW_DBC_PLACEMENT_SPELL_NAME) or name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" then
+        if id == PLACE_SPELL_ID or name == PLACE_SPELL_NAME
+            or (RAW_DBC_PLACEMENT_SPELL_NAME and name == RAW_DBC_PLACEMENT_SPELL_NAME)
+            or name == "Romantic Picnic" or name == "Picnic Blanket Ritual Effect" then
             local header = _G[self:GetName() .. "TextLeft1"]
             if header then
                 header:SetText(PLACE_SPELL_NAME)

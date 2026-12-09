@@ -80,9 +80,19 @@ namespace
     constexpr uint32 CAMP_GO_COOLDOWN_SECONDS = 300;
     constexpr uint32 CAMP_PROP_COOLDOWN_SECONDS = 3;
 
+    // Simple premium cache (accountId -> isPremium)
+    static std::unordered_map<uint32, bool> g_premiumCache;
+    static std::mutex g_premiumCacheMutex;
+
+    
     constexpr uint32 CAMP_PROXIMITY_INTERVAL_MS = 1000;
     constexpr uint32 CAMP_LOGIN_PHASE_DELAY_MS  = 3000;
-
+    
+    // Forward declarations (must be before any use)
+    bool IsAccountPremium(uint32 accountId);
+    void ClearPremiumCache(uint32 accountId);
+    bool IsEntryInCatalogue(uint32 entry);
+    
     // Feature toggles
     std::atomic<bool> g_enableRestedXP{true};
     std::atomic<bool> g_enableMailbox{true};
@@ -1139,7 +1149,44 @@ PropDef const g_propCatalogue[] =
 // Warband Camp Public Services Implementation
 // -------------------------------------------------------------------------
 namespace WarbandCamp
-{
+{   
+    bool IsEntryInCatalogue(uint32 entry);
+    
+    bool IsAccountPremium(uint32 accountId)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_premiumCacheMutex);
+            auto it = g_premiumCache.find(accountId);
+            if (it != g_premiumCache.end())
+                return it->second;
+        }
+
+        bool premium = false;
+        if (QueryResult result = LoginDatabase.Query(
+                "SELECT is_premium FROM account_premium WHERE account_id = {}", accountId))
+        {
+            premium = result->Fetch()[0].Get<uint8>() != 0;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(g_premiumCacheMutex);
+            g_premiumCache[accountId] = premium;
+        }
+        return premium;
+    }
+    
+    uint32 GetMaxPropsForAccount(uint32 accountId)
+    {
+        if (IsAccountPremium(accountId))
+            return g_maxProps.load();          // 200 (premium)
+        return sConfigMgr->GetOption<uint32>("WarbandCamp.MaxPropsDefault", 50);
+    }
+
+    void ClearPremiumCache(uint32 accountId)
+    {
+        std::lock_guard<std::mutex> lock(g_premiumCacheMutex);
+        g_premiumCache.erase(accountId);
+    }
     bool IsCampEnabled()
     {
         return g_enabled.load();
@@ -1158,11 +1205,6 @@ namespace WarbandCamp
     bool IsGOMoveEnabled()
     {
         return IsBuildingEnabled();
-    }
-
-    uint32 GetMaxProps()
-    {
-        return g_maxProps.load();
     }
 
     bool HasCamp(uint32 accountId)
@@ -1257,6 +1299,14 @@ namespace WarbandCamp
                 outError = "That object type cannot be placed in a player camp.";
                 return false;
         }
+    }
+
+    bool IsEntryInCatalogue(uint32 entry)
+    {
+        for (PropDef const& p : g_props)
+            if (p.entry == entry && !p.isCreature)
+                return true;
+        return false;
     }
 
     bool GetCampObject(uint32 accountId, uint64 propId, CampObjectRecord& outRecord)
@@ -1453,7 +1503,8 @@ namespace WarbandCamp
         }
 
         uint32 const count = static_cast<uint32>(camp->objects.size() + camp->creatures.size());
-        uint32 const maxProps = g_maxProps.load();
+        uint32 const maxProps = GetMaxPropsForAccount(accountId);
+
         if (maxProps && count >= maxProps)
         {
             outError = Acore::StringFormat("Your camp is full ({} objects). Remove something first.", maxProps);
@@ -1798,9 +1849,17 @@ public:
             { "",          HandleCampStatusCommand,    SEC_PLAYER,        Console::No },
         };
 
+        static ChatCommandTable premiumTable =
+        {
+            { "set",        HandlePremiumSetCommand,        SEC_CONSOLE, Console::Yes },
+            { "unset",      HandlePremiumUnsetCommand,      SEC_CONSOLE, Console::Yes },
+            { "check",      HandlePremiumCheckCommand,      SEC_CONSOLE, Console::Yes },
+            { "clearcache", HandlePremiumClearCacheCommand, SEC_CONSOLE, Console::Yes },
+        };
         static ChatCommandTable baseTable =
         {
             { "camp", campTable },
+            { "premium", premiumTable },
         };
 
         return baseTable;
@@ -1836,7 +1895,7 @@ public:
         else if (c.privacy == PRIVACY_PRIVATE)
             privStr = "Private";
 
-        uint32 const maxProps = g_maxProps.load();
+        uint32 const maxProps = WarbandCamp::GetMaxPropsForAccount(c.accountId);
         if (maxProps)
             handler->PSendSysMessage("Your Warband Camp is in |cffffff00{}|r (Privacy: |cffffff00{}|r), with {} of {} things set up.",
                 zone, privStr, props, maxProps);
@@ -1846,6 +1905,79 @@ public:
 
         if (!c.greeting.empty())
             handler->PSendSysMessage("Greeting message: \"|cff00ff00{}|r\"", c.greeting);
+    }
+
+    static uint32 ResolveAccountId(std::string const& input, ChatHandler* handler)
+    {
+        // If it's all digits, treat as ID
+        if (!input.empty() && std::all_of(input.begin(), input.end(), ::isdigit))
+        {
+            try {
+                return static_cast<uint32>(std::stoul(input));
+            } catch (...) {}
+        }
+
+        // Otherwise look up by username
+        if (QueryResult result = LoginDatabase.Query(
+                "SELECT id FROM account WHERE username = '{}'", input))
+        {
+            return result->Fetch()[0].Get<uint32>();
+        }
+
+        handler->PSendSysMessage("Account not found: {}", input);
+        return 0;
+    }
+
+    static bool HandlePremiumSetCommand(ChatHandler* handler, std::string const& account)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId)
+            return false;
+
+        LoginDatabase.DirectExecute(
+            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
+            "VALUES ({}, 1, 0) ON DUPLICATE KEY UPDATE is_premium = 1", accountId);
+
+        WarbandCamp::ClearPremiumCache(accountId);
+        handler->PSendSysMessage("Premium granted to account {} ({}).", account, accountId);
+        return true;
+    }
+
+    static bool HandlePremiumUnsetCommand(ChatHandler* handler, std::string const& account)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId)
+            return false;
+
+        LoginDatabase.DirectExecute(
+            "INSERT INTO account_premium (account_id, is_premium, premium_coins) "
+            "VALUES ({}, 0, 0) ON DUPLICATE KEY UPDATE is_premium = 0", accountId);
+
+        WarbandCamp::ClearPremiumCache(accountId);
+        handler->PSendSysMessage("Premium removed from account {} ({}).", account, accountId);
+        return true;
+    }
+
+    static bool HandlePremiumCheckCommand(ChatHandler* handler, std::string const& account)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId)
+            return false;
+
+        bool premium = WarbandCamp::IsAccountPremium(accountId);
+        handler->PSendSysMessage("Account {} ({}) premium: {}", account, accountId, premium ? "YES" : "NO");
+        return true;
+    }
+
+    static bool HandlePremiumClearCacheCommand(ChatHandler* handler, std::string const& account)
+    {
+        uint32 accountId = ResolveAccountId(account, handler);
+        if (!accountId)
+            return false;
+
+        WarbandCamp::ClearPremiumCache(accountId);
+        handler->PSendSysMessage("Premium cache cleared for account {} ({}).", account, accountId);
+        return true;
     }
 
     static bool HandleCampStatusCommand(ChatHandler* handler)
@@ -2194,7 +2326,7 @@ public:
 
         uint32 const count = static_cast<uint32>(found->objects.size() + found->creatures.size());
 
-        uint32 const maxProps = g_maxProps.load();
+        uint32 const maxProps = WarbandCamp::GetMaxPropsForAccount(accountId);
         if (maxProps && count >= maxProps)
         {
             handler->PSendSysMessage("Your camp is full ({} things). Take something down with |cffffff00.camp remove|r.",

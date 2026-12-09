@@ -21,16 +21,34 @@ local resultScroll
 local pageLabel
 local countLabel
 
+-- Ensure GOMove exists even if Core/GOMove.lua failed to load
+GOMove = GOMove or { Frames = {}, Inputs = {} }
+_G.GOMove = GOMove
+GOMove.Frames  = GOMove.Frames  or {}
+GOMove.Inputs  = GOMove.Inputs  or {}
+GOMove.Selected = GOMove.Selected or {}
+GOMove.SelL    = GOMove.SelL or { NameWidth = 17 }
+GOMove.FavL    = GOMove.FavL or { NameWidth = 17 }
+
+if not GOMove.RegisterPlacementFrame then
+    function GOMove:RegisterPlacementFrame(frame)
+        -- no-op stub until full GOMove engine is present
+    end
+end
+
 -- ────────────────────────────────────────────────────────────────────────────
 -- Event handler registered FIRST — must survive even if UI code below errors
 -- ────────────────────────────────────────────────────────────────────────────
 local browserEventFrame = CreateFrame("Frame")
 browserEventFrame:RegisterEvent("CHAT_MSG_ADDON")
-browserEventFrame:SetScript("OnEvent", function(self, event, prefix, msg, msgType, sender)
-    if prefix ~= "GOMOVE" then return end
-    if sender ~= UnitName("player") then return end
+browserEventFrame:RegisterEvent("CHAT_MSG_SYSTEM")
 
-    -- GSRES|entry|name|modelpath
+local function HandleBrowserPayload(msg)
+    if not msg or msg == "" then return end
+    if msg:sub(1, 7) == "GOMOVE\t" then
+        msg = msg:sub(8)
+    end
+
     if msg:sub(1, 6) == "GSRES|" then
         local rest = msg:sub(7)
         local entry, name, modelPath = rest:match("^(%d+)|([^|]*)|(.*)$")
@@ -44,7 +62,6 @@ browserEventFrame:SetScript("OnEvent", function(self, event, prefix, msg, msgTyp
         return
     end
 
-    -- GSEND|total
     if msg:sub(1, 6) == "GSEND|" then
         local count = table.getn(searchResults)
         totalPages  = math.max(1, math.ceil(count / PAGE_SIZE))
@@ -65,7 +82,18 @@ browserEventFrame:SetScript("OnEvent", function(self, event, prefix, msg, msgTyp
         if GOMove_Browser_UpdateRows then
             GOMove_Browser_UpdateRows()
         end
-        return
+    end
+end
+
+browserEventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
+    if event == "CHAT_MSG_ADDON" then
+        if arg1 == "GOMOVE" and arg4 == UnitName("player") then
+            HandleBrowserPayload(arg2)
+        end
+    elseif event == "CHAT_MSG_SYSTEM" then
+        if type(arg1) == "string" and arg1:find("^GOMOVE\t") then
+            HandleBrowserPayload(arg1)
+        end
     end
 end)
 
@@ -98,6 +126,20 @@ BF:SetScript("OnDragStart", BF.StartMoving)
 BF:SetScript("OnDragStop",  BF.StopMovingOrSizing)
 BF:SetBackdrop(MakeBackdrop())
 BF:Hide()
+-- after BF is created and configured:
+if GOMove.RegisterPlacementFrame then
+    GOMove:RegisterPlacementFrame(BF)
+end
+table.insert(GOMove.Frames, BF)
+
+function GOMove_ToggleBrowser()
+    local f = _G["GOMove_BrowseFrame"]
+    if not f then return end
+    if f:IsVisible() then f:Hide() else f:Show() end
+end
+_G.GOMove_ToggleBrowser = GOMove_ToggleBrowser
+WarbandCamp_ToggleBrowser = GOMove_ToggleBrowser
+
 GOMove:RegisterPlacementFrame(BF)
 table.insert(GOMove.Frames, BF)
 
@@ -552,7 +594,11 @@ spawnBtn:SetScript("OnClick", function()
     end
     if spawnSpell then
         GOMove:Move("SPAWNSPELL", selectedEntry)
-        -- CastSpellByID omitted to prevent UI action taint
+        GOMove:CastPlacementSpellWhenKnown()
+        -- GOMove:Move("SPAWNSPELL", selectedEntry)
+        -- UIErrorsFrame:AddMessage("Queued entry "..tostring(selectedEntry)..". Cast Place Camp Object and click the ground.", 1, 0.82, 0, 53, 2)
+        -- Optional: open spellbook so it's obvious
+        -- if SpellBookFrame then ShowUIPanel(SpellBookFrame) end
     else
         GOMove:Move("SPAWN", selectedEntry)
     end
@@ -658,4 +704,4 @@ end
 -- Browse button is created in GOMoveScripts.lua (references GOMove_BrowseFrame by global name)
 
 
-WarbandCamp_ToggleBrowser = GOMove_ToggleBrowser
+-- WarbandCamp_ToggleBrowser = GOMove_ToggleBrowser

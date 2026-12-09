@@ -20,6 +20,9 @@ WarbandCamp.Enabled = 1
 #                     Every placement uses a server gameobject GUID.
 #        Default:     200
 
+# Maximum props for non-premium accounts
+WarbandCamp.MaxPropsDefault = 50
+
 WarbandCamp.MaxProps = 200
 
 #    WarbandCamp.ViewDistance
